@@ -450,6 +450,33 @@ The Colab notebook and `trainer.py` also support the `qwen4-training-complete` e
 
 ---
 
+## Speculative serving modes: baseline MTP vs DFlash2 block diffusion
+
+The Mac baseline service (`~/bin/qwen4`, port 8092) runs autoregressive Qwen4 with the built-in MTP head. For block-diffusion drafting, use a DFlash2 drafter with stock `llama-server`; the target model verifies each drafted block and commits the accepted prefix.
+
+`scripts/serve_qwen4_spec.sh` launches either mode with the same memory-safe flags:
+
+```bash
+# Baseline built-in MTP (port 8092 by default)
+scripts/serve_qwen4_spec.sh baseline 8092
+
+# DFlash2 block-diffusion drafter (default n-max=3 on this target)
+scripts/serve_qwen4_spec.sh dflash2 8093
+```
+
+Only one full Qwen4 server should run on a 36 GB M3 Pro at a time. Stop the baseline service before launching the alternate mode. Configure paths with `QWEN4_MODEL`, `QWEN4_PLE`, `QWEN4_DRAFTER`, `QWEN4_LORA`, `QWEN4_CTX`, and `QWEN4_NMAX`; inspect `scripts/serve_qwen4_spec.sh --help` for details.
+
+`scripts/qwen4_spec_bench.py` posts a generic four-prompt suite to any OpenAI-compatible endpoint, records tok/s and draft acceptance, and can compare outputs against a saved JSON report:
+
+```bash
+python scripts/qwen4_spec_bench.py --url http://127.0.0.1:8093 --model qwen4-dflash2 --out /tmp/dflash2.json
+python scripts/qwen4_spec_bench.py --url http://127.0.0.1:8092 --model qwen4-davidau --reference /tmp/dflash2.json
+```
+
+Measured on an M3 Pro with matched 8k-context server flags and the `vc-omp` LoRA: baseline MTP `n_max=1` averaged 43.55 tok/s (115/135 drafts accepted); DFlash2 `n_max=3` averaged 51.95 tok/s (164/256 drafts accepted), a 19.3% average gain with code/JSON/reasoning responses 28–30% faster and semantically equivalent outputs. An `n_max` sweep gave 52.47 / 51.33 / 32.27 tok/s for 3 / 7 / 15; higher `n_max` over-drafts and hurts speed on this target.
+
+---
+
 ## M3 Pro MLX/Metal workflow (priority 2)
 
 Apple Silicon Macs use the MLX backend and Metal device through `mlx.core`.
