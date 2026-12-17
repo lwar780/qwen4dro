@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "description": "PII-free generic evaluation prompts for Qwen4 speculative serving. Classes: code, json, reason, prose, long_context. The long_context entry is expanded at runtime into a ~2500-token context with a fact and question.",
+  "prompts": [
+    {
+      "name": "code_fib",
+      "class": "code",
+      "prompt": "Write a Python function fib(n) using iteration. Return only code."
+    },
+    {
+      "name": "code_dedupe",
+      "class": "code",
+      "prompt": "Write a Python function dedupe_preserve_order(items) that removes duplicates while preserving first-seen order. Return only code. Then add a short comment explaining the time complexity."
+    },
+    {
+      "name": "code_parse_logs",
+      "class": "code",
+      "prompt": "Write a Python function summarize_logs(lines) that parses lines formatted as 'LEVEL timestamp message', counts lines per level, and returns a dict of counts plus the first and last timestamps. Handle malformed lines by counting them under 'UNKNOWN'. Include type hints and return only code."
+    },
+    {
+      "name": "json_metric",
+      "class": "json",
+      "prompt": "Return only valid JSON with keys name, value for a metric called tokens_per_second and value 39."
+    },
+    {
+      "name": "json_schedule",
+      "class": "json",
+      "prompt": "Return only valid JSON representing a two-day schedule with keys day, sessions (a list of objects with start, end, topic). Include two sessions per day. Do not include prose or Markdown fences."
+    },
+    {
+      "name": "json_config",
+      "class": "json",
+      "prompt": "Return only valid JSON for a service configuration with keys service, port (integer), retries (integer), timeouts (object with connect_ms and read_ms), and features (list of strings). Use service 'ingest', port 8080, retries 3, timeouts 500/2000, and features ['gzip', 'metrics', 'tracing']. No prose."
+    },
+    {
+      "name": "reason_train",
+      "class": "reason",
+      "prompt": "If a train travels 60 km at 30 km/h and returns at 60 km/h, what is the average speed for the whole trip? Explain briefly."
+    },
+    {
+      "name": "reason_mixture",
+      "class": "reason",
+      "prompt": "A container holds 12 liters of a 25% salt solution. How many liters of pure water must be added to make a 15% salt solution? Show the equation and give the final answer rounded to two decimals."
+    },
+    {
+      "name": "reason_scheduling",
+      "class": "reason",
+      "prompt": "Three jobs A, B, and C take 4, 2, and 1 hours respectively on a single machine. Each job has a due time and a weight: A (due 4, weight 1), B (due 6, weight 3), C (due 7, weight 2). Compute total weighted tardiness for the order A-B-C and for the order B-C-A, then state which order is better and why."
+    },
+    {
+      "name": "prose_spec",
+      "class": "prose",
+      "prompt": "Explain in two sentences why speculative decoding preserves output quality."
+    },
+    {
+      "name": "prose_cache",
+      "class": "prose",
+      "prompt": "Write one concise paragraph explaining the tradeoff between prompt caching and memory usage for local inference, using a simple analogy and avoiding jargon where possible."
+    },
+    {
+      "name": "prose_review",
+      "class": "prose",
+      "prompt": "Write a brief, balanced explanation of when a team should prefer a smaller faster model over a larger slower model for an interactive coding assistant. Cover latency, quality risk, and fallback strategies in three short paragraphs."
+    },
+    {
+      "name": "longctx_vault_2500",
+      "class": "long_context",
+      "generated": {
+        "kind": "needle",
+        "size_tokens": 2500,
+        "needle": "The access code for the archive vault is amber-7421.",
+        "question": "What is the access code for the archive vault? Answer in one short sentence."
+      }
+    }
+  ]
+}

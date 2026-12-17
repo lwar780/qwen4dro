@@ -464,16 +464,58 @@ scripts/serve_qwen4_spec.sh baseline 8092
 scripts/serve_qwen4_spec.sh dflash2 8093
 ```
 
-Only one full Qwen4 server should run on a 36 GB M3 Pro at a time. Stop the baseline service before launching the alternate mode. Configure paths with `QWEN4_MODEL`, `QWEN4_PLE`, `QWEN4_DRAFTER`, `QWEN4_LORA`, `QWEN4_CTX`, and `QWEN4_NMAX`; inspect `scripts/serve_qwen4_spec.sh --help` for details.
+Only one full Qwen4 server should run on a 36 GB M3 Pro at a time. Stop the baseline service before launching the alternate mode. Configure paths and behavior with `QWEN4_MODEL`, `QWEN4_PLE`, `QWEN4_DRAFTER`, `QWEN4_LORA`, `QWEN4_CTX`, `QWEN4_NMAX`, `QWEN4_ADAPTIVE`, `QWEN4_P_MIN`, `QWEN4_N_MIN`, `QWEN4_EXTRA_ARGS`, `QWEN4_ALIAS`, and `LLAMA_SERVER`; inspect `scripts/serve_qwen4_spec.sh --help` for details.
 
-`scripts/qwen4_spec_bench.py` posts a generic four-prompt suite to any OpenAI-compatible endpoint, records tok/s and draft acceptance, and can compare outputs against a saved JSON report:
+Adaptive drafting and confidence pruning use flags from llama.cpp PR 565 (`--spec-draft-adaptive`, an acceptance-rate-adaptive draft-length policy) and PR 25246 (`--spec-draft-p-min` and `--spec-draft-n-min`, per-token confidence pruning with a minimum draft length). Stock `llama-server` does not support `--spec-draft-adaptive`; the serve script probes `llama-server --help` and fails with a pointer to `scripts/build_llama_cpp_adaptive.sh` if the chosen binary lacks it. Build the patched binary with that script, then point `LLAMA_SERVER` at it:
 
 ```bash
+# Build a patched llama-server with adaptive drafting support
+scripts/build_llama_cpp_adaptive.sh
+
+# Run DFlash2 with adaptive n-max (default n_max=7 when QWEN4_NMAX is unset)
+QWEN4_ADAPTIVE=1 LLAMA_SERVER="$HOME/src/llama.cpp-adaptive/build/bin/llama-server" \
+  scripts/serve_qwen4_spec.sh dflash2 8093
+
+# Add confidence pruning and a minimum draft length
+QWEN4_ADAPTIVE=1 QWEN4_P_MIN=0.30 QWEN4_N_MIN=2 \
+  LLAMA_SERVER="$HOME/src/llama.cpp-adaptive/build/bin/llama-server" \
+  scripts/serve_qwen4_spec.sh dflash2 8093
+```
+
+With `QWEN4_ADAPTIVE=1`, DFlash2 defaults to `n_max=7` (instead of 3) so the adaptive policy has room to grow or shrink; an explicit `QWEN4_NMAX` always overrides the default. `QWEN4_P_MIN` maps to `--spec-draft-p-min VALUE` and `QWEN4_N_MIN` maps to `--spec-draft-n-min VALUE` when non-empty; both are passed through unchanged. The serve script still works with the stock binary when `QWEN4_ADAPTIVE` is unset/0.
+
+`scripts/qwen4_spec_bench.py` posts a generic prompt suite to any OpenAI-compatible endpoint, records tok/s, wall-clock tok/s, draft acceptance, and finish reason, and can compare outputs against a saved JSON report. By default it disables model thinking via `chat_template_kwargs {"enable_thinking": false}` so quality compares final answers/content rather than mid-reasoning traces; use `--thinking on` to enable thinking or `--thinking default` to omit the kwargs. Its default remains the original four-prompt flow for backwards compatibility; `--suite full` switches to `scripts/qwen4_eval_prompts.json`, a stratified PII-free suite with three prompts each for code, JSON, reasoning, and prose plus one programmatically generated ~2.5k-token long-context fact/question case:
+
+```bash
+# Original 4-prompt flow (default)
 python scripts/qwen4_spec_bench.py --url http://127.0.0.1:8093 --model qwen4-dflash2 --out /tmp/dflash2.json
+# Stratified suite with per-class metrics input
+python scripts/qwen4_spec_bench.py --url http://127.0.0.1:8093 --model qwen4-dflash2 --suite full --out /tmp/dflash2_full.json
 python scripts/qwen4_spec_bench.py --url http://127.0.0.1:8092 --model qwen4-davidau --reference /tmp/dflash2.json
 ```
 
-Measured on an M3 Pro with matched 8k-context server flags and the `vc-omp` LoRA: baseline MTP `n_max=1` averaged 43.55 tok/s (115/135 drafts accepted); DFlash2 `n_max=3` averaged 51.95 tok/s (164/256 drafts accepted), a 19.3% average gain with code/JSON/reasoning responses 28–30% faster and semantically equivalent outputs. An `n_max` sweep gave 52.47 / 51.33 / 32.27 tok/s for 3 / 7 / 15; higher `n_max` over-drafts and hurts speed on this target.
+`scripts/qwen4_spec_sweep.py` runs the fixed and adaptive configs sequentially on one port: it starts the DFlash2 server, waits for `/health`, runs the full stratified prompt suite greedily (`temperature=0`), terminates the server, and repeats. The default sweep covers `fixed3`, `fixed7`, `fixed7_p30`, `fixed7_p50`, `adaptive7`, `adaptive7_p30`, and `adaptive7_p50` (p_min/n_min behavior first, then adaptive configs), and supports an optional fifth `nmin` field (`name:nmax:adaptive:pmin:nmin`), for example `fixed7_nmin2_p30:7:0:0.30:2`. It runs with thinking off by default (`--thinking on` overrides), compares every config against `fixed3` from the same run and suite, reports per-class exact-match count, truncated-answer count, mean/min difflib similarity, draft acceptance rate, and wall-clock tok/s plus speedup, and prints compact Markdown tables and PASS/FAIL per config. The quality gate defaults are mean similarity >= 0.97, min prompt similarity >= 0.90, overall speedup >= 1.0, and no per-class speedup regression worse than 10%; override with `--min-mean-similarity`, `--min-prompt-similarity`, `--min-speedup`, and `--max-class-regression`, or disable with `--no-gate`. It refuses to start if the baseline port 8092 is healthy (run `~/bin/qwen4 stop` first) or if the target port is already listening, and writes JSON to `--out`:
+
+```bash
+# Homebrew binary sweep (non-adaptive fixed/p_min/n_min configs)
+LLAMA_SERVER=/opt/homebrew/bin/llama-server \
+  python scripts/qwen4_spec_sweep.py --no-adaptive --port 8093 \
+  --out /tmp/qwen4_sweep_homebrew.json
+
+# Patched-binary sweep (adaptive path; build first with build_llama_cpp_adaptive.sh)
+LLAMA_SERVER="$HOME/src/llama.cpp-adaptive/build/bin/llama-server" \
+  python scripts/qwen4_spec_sweep.py --port 8093 \
+  --out /tmp/qwen4_sweep_adaptive.json
+
+# Custom configs/filters and a no-server dry validation
+python scripts/qwen4_spec_sweep.py --configs "fixed3:3:0:0,adaptive7_p30:7:1:0.30" \
+  --dry-run
+python scripts/qwen4_spec_sweep.py --no-pmin --no-adaptive --dry-run
+```
+
+Run the homebrew and patched-binary sweeps as separate sequential invocations with the baseline service stopped, then restore the baseline afterward; never run two Qwen4 servers concurrently on this 36 GB machine.
+
+Measured on an M3 Pro with matched 8k-context server flags and the `vc-omp` LoRA: baseline MTP `n_max=1` averaged 43.55 tok/s (115/135 drafts accepted); DFlash2 `n_max=3` averaged 51.95 tok/s (164/256 drafts accepted), a 19.3% average gain with code/JSON/reasoning responses 28–30% faster and semantically equivalent outputs. An `n_max` sweep gave 52.47 / 51.33 / 32.27 tok/s for 3 / 7 / 15; higher `n_max` over-drafts and hurts speed on this target. Adaptive and p-min/n-min behavior is target- and prompt-dependent; run `scripts/qwen4_spec_sweep.py` locally for measured adaptive numbers rather than assuming a speedup from the fixed-mode results above.
 
 ---
 

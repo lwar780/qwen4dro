@@ -5,7 +5,7 @@
 set -euo pipefail
 
 usage() {
-  cat <<'EOF'
+  cat <<'USAGE'
 Usage: serve_qwen4_spec.sh <baseline|dflash2> [port] [extra llama-server args...]
 
 Environment overrides:
@@ -14,10 +14,17 @@ Environment overrides:
   QWEN4_DRAFTER      DFlash2 GGUF drafter path (dflash2 mode only)
   QWEN4_LORA         optional LoRA GGUF path (empty disables)
   QWEN4_CTX          context size (default 8192)
-  QWEN4_NMAX         draft n-max (default 1 for baseline, 3 for dflash2)
+  QWEN4_NMAX         draft n-max (default 1 for baseline, 3 for dflash2,
+                     or 7 for dflash2 when QWEN4_ADAPTIVE=1)
+  QWEN4_ADAPTIVE=1   enable --spec-draft-adaptive (requires a patched
+                     llama-server built with scripts/build_llama_cpp_adaptive.sh;
+                     default dflash2 n-max becomes 7 when QWEN4_NMAX is unset)
+  QWEN4_P_MIN        pass --spec-draft-p-min VALUE when non-empty
+  QWEN4_N_MIN        pass --spec-draft-n-min VALUE when non-empty
   QWEN4_EXTRA_ARGS   optional extra llama-server flags (simple whitespace split)
   QWEN4_ALIAS        model alias (default qwen4-<mode>)
-EOF
+  LLAMA_SERVER       llama-server binary to exec (default: llama-server)
+USAGE
 }
 
 if [[ ${1:-} == "-h" || ${1:-} == "--help" || $# -lt 1 ]]; then
@@ -44,19 +51,48 @@ QWEN4_DRAFTER=${QWEN4_DRAFTER:-$HOME/models/qwen4/drafters/Qwen4-35B-A3B-DFlash2
 QWEN4_LORA=${QWEN4_LORA-$HOME/models/qwen4/lora/vc-omp.gguf}
 QWEN4_CTX=${QWEN4_CTX:-8192}
 QWEN4_ALIAS=${QWEN4_ALIAS:-qwen4-$MODE}
+QWEN4_ADAPTIVE=${QWEN4_ADAPTIVE:-0}
+SERVER_BIN=${LLAMA_SERVER:-llama-server}
 
 if [[ ! -f "$QWEN4_MODEL" ]]; then echo "missing target model: $QWEN4_MODEL" >&2; exit 3; fi
 if [[ ! -f "$QWEN4_PLE" ]]; then echo "missing PLE table: $QWEN4_PLE" >&2; exit 3; fi
+
+ADAPTIVE_ARGS=()
+if [[ "$QWEN4_ADAPTIVE" == "1" ]]; then
+  # Probe the selected binary unless it is the echo test stub.
+  if [[ "$(basename -- "$SERVER_BIN")" != "echo" ]]; then
+    HELP_TEXT="$("$SERVER_BIN" --help 2>&1 || true)"
+    if ! grep -q -- '--spec-draft-adaptive' <<<"$HELP_TEXT"; then
+      echo "error: $SERVER_BIN does not support --spec-draft-adaptive." >&2
+      echo "Build a patched llama.cpp with scripts/build_llama_cpp_adaptive.sh and point LLAMA_SERVER at that binary." >&2
+      exit 4
+    fi
+  fi
+  ADAPTIVE_ARGS+=(--spec-draft-adaptive)
+fi
+
+if [[ -n "${QWEN4_P_MIN:-}" ]]; then
+  ADAPTIVE_ARGS+=(--spec-draft-p-min "$QWEN4_P_MIN")
+fi
+if [[ -n "${QWEN4_N_MIN:-}" ]]; then
+  ADAPTIVE_ARGS+=(--spec-draft-n-min "$QWEN4_N_MIN")
+fi
 
 SPEC_ARGS=()
 if [[ "$MODE" == "baseline" ]]; then
   NMAX=${QWEN4_NMAX:-1}
   SPEC_ARGS=(--spec-type draft-mtp --spec-draft-n-max "$NMAX")
 else
-  NMAX=${QWEN4_NMAX:-3}
+  if [[ "$QWEN4_ADAPTIVE" == "1" ]]; then
+    DEFAULT_NMAX=7
+  else
+    DEFAULT_NMAX=3
+  fi
+  NMAX=${QWEN4_NMAX:-$DEFAULT_NMAX}
   if [[ ! -f "$QWEN4_DRAFTER" ]]; then echo "missing DFlash2 drafter: $QWEN4_DRAFTER" >&2; exit 3; fi
   SPEC_ARGS=(--spec-type draft-dflash2 --spec-draft-model "$QWEN4_DRAFTER" --spec-draft-n-max "$NMAX")
 fi
+SPEC_ARGS+=("${ADAPTIVE_ARGS[@]}")
 
 ARGS=(
   -m "$QWEN4_MODEL"
@@ -79,4 +115,4 @@ if [[ -n "${QWEN4_EXTRA_ARGS:-}" ]]; then
   ARGS+=("${EXTRA[@]}")
 fi
 
-exec "${LLAMA_SERVER:-llama-server}" "${ARGS[@]}" "$@"
+exec "$SERVER_BIN" "${ARGS[@]}" "$@"
