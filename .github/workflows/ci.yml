@@ -1,0 +1,195 @@
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  linux-triton-pytorch-c99:
+    name: Linux (ubuntu-latest) / Triton + PyTorch + C99 ABI
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyTorch, Triton, and project dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "torch>=2.4" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install "triton>=3.0" numpy pyyaml pytest safetensors huggingface_hub
+          if [ -f requirements.txt ]; then
+            python -m pip install -r requirements.txt
+          fi
+          if [ -f pyproject.toml ]; then
+            python -m pip install -e .
+          fi
+
+      - name: Verify Triton and PyTorch installation
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import importlib.metadata as metadata
+
+          import torch
+          import triton
+
+          print(f"torch={torch.__version__} cuda_available={torch.cuda.is_available()}")
+          print(f"triton={metadata.version('triton')}")
+          assert triton.__version__, "triton version is empty"
+          assert torch.__version__, "torch version is empty"
+          PY
+
+      - name: Verify Python package import
+        run: |
+          set -euo pipefail
+          python -c "import qwen4_diffusion; print('qwen4_diffusion import OK')"
+
+      - name: Run Triton/PyTorch dry-run commands
+        run: |
+          set -euo pipefail
+          python -m qwen4_diffusion.export.mobile_pack --dry-run --out-dir /tmp/qwen4_mobile_pack --version ci --target-mb 82 --check-abi
+          python scripts/benchmark_mobile_sim.py --dry-run --summary-file "${GITHUB_STEP_SUMMARY}"
+          python -m qwen4_diffusion.inference.speculative_diffusion --dry-run --blocks 2 --passes 1 --backend numpy
+          python -m qwen4_diffusion.model.deltanet --dry-run --backend auto
+          python -m qwen4_diffusion.model.sparse_attn --dry-run --backend auto
+          python -m qwen4_diffusion.model.qwen4_hybrid --dry-run --layers 40 --backend torch --check-grad
+          python -m qwen4_diffusion.kernels.gsq_triton --dry-run
+          python -m qwen4_diffusion.kernels.gsq_metal --dry-run
+          python -m qwen4_diffusion.io.gguf_reader --dry-run --json
+          python -m qwen4_diffusion.train.distill_data --dry-run --output-dir /tmp/qwen4_distill_dryrun --num-shards 1
+          python -m qwen4_diffusion.train.trainer --dry-run --steps 2 --backend torch --output-dir /tmp/qwen4_train_dryrun --no-dispatch
+
+      - name: C99 ABI header and smoke translation unit
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          headers=(include/*.h)
+          if [ ${#headers[@]} -eq 0 ]; then
+            echo "::error::Expected at least one public C99 ABI header under include/"
+            exit 1
+          fi
+
+          for header in "${headers[@]}"; do
+            header_name="$(basename "${header}")"
+            echo "Checking C99 ABI header via smoke translation unit: ${header}"
+            cat > /tmp/qwen4_abi_smoke.c <<EOF
+          #include <stddef.h>
+          #include <stdint.h>
+          #include "${header_name}"
+
+          int main(void) {
+              return 0;
+          }
+          EOF
+
+            cc -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude \
+              /tmp/qwen4_abi_smoke.c -o /tmp/qwen4_abi_smoke
+            /tmp/qwen4_abi_smoke
+          done
+
+          echo "C99 ABI smoke tests passed for ${#headers[@]} header(s)"
+
+      - name: Run Python unit tests when present
+        run: |
+          set -euo pipefail
+          if [ -d tests ]; then
+            python -m pytest -q
+          else
+            echo "No tests/ directory present; unit test step skipped."
+          fi
+
+  macos-mlx-metal:
+    name: macOS 15 (Apple Silicon) / MLX + Metal
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyTorch, MLX, and project dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "torch>=2.4" "mlx>=0.18" numpy pyyaml pytest safetensors huggingface_hub
+          if [ -f requirements.txt ]; then
+            python -m pip install -r requirements.txt
+          fi
+          if [ -f pyproject.toml ]; then
+            python -m pip install -e .
+          fi
+
+      - name: Verify Apple Silicon, MLX, and Metal availability
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import importlib.metadata as metadata
+          import platform
+
+          import mlx.core as mx
+          import torch
+
+          machine = platform.machine()
+          print(f"machine={machine} torch={torch.__version__} mlx={metadata.version('mlx')}")
+          if machine != "arm64":
+              raise SystemExit(f"Expected an Apple Silicon arm64 runner, got {machine}")
+          if not mx.metal.is_available():
+              raise SystemExit("Metal device is not available on this runner")
+          print("MLX Metal device is available")
+          PY
+
+      - name: Run MLX/Metal dry-run commands
+        run: |
+          set -euo pipefail
+          python -m qwen4_diffusion.export.mobile_pack --dry-run --out-dir /tmp/qwen4_mobile_pack --version ci --target-mb 82 --check-abi
+          python scripts/benchmark_mobile_sim.py --dry-run --summary-file "${GITHUB_STEP_SUMMARY}"
+          python -m qwen4_diffusion.inference.speculative_diffusion --dry-run --layers 40 --blocks 2 --passes 1 --backend mlx
+          python -m qwen4_diffusion.model.deltanet --dry-run --backend auto
+          python -m qwen4_diffusion.model.sparse_attn --dry-run --backend auto
+          python -m qwen4_diffusion.model.qwen4_hybrid --dry-run --layers 40 --backend mlx --check-grad
+          python -m qwen4_diffusion.kernels.gsq_triton --dry-run
+          python -m qwen4_diffusion.kernels.gsq_metal --dry-run --require-metal
+          python -m qwen4_diffusion.io.gguf_reader --dry-run --json
+          python -m qwen4_diffusion.train.distill_data --dry-run --output-dir /tmp/qwen4_distill_dryrun --num-shards 1
+          python -m qwen4_diffusion.train.trainer --dry-run --steps 2 --backend mlx --output-dir /tmp/qwen4_train_dryrun --no-dispatch
+
+      - name: Run Python unit tests when present
+        run: |
+          set -euo pipefail
+          if [ -d tests ]; then
+            python -m pytest -q
+          else
+            echo "No tests/ directory present; unit test step skipped."
+          fi

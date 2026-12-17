@@ -1,0 +1,354 @@
+name: Release Mobile
+
+"on":
+  repository_dispatch:
+    types: [qwen4_adapter_ready, qwen4-training-complete]
+  workflow_dispatch:
+    inputs:
+      adapter_repo:
+        description: "Hugging Face repository containing the trained Qwen4 adapter"
+        required: false
+        default: "lwar780/qwen4dro-adapter"
+        type: string
+      adapter_revision:
+        description: "Adapter revision (branch, tag, or commit) to download"
+        required: false
+        default: "main"
+        type: string
+      base_model:
+        description: "Hugging Face base model recorded in release metadata"
+        required: false
+        default: "Qwen/Qwen4-Image"
+        type: string
+      version:
+        description: "Release version; a leading v is added when absent"
+        required: true
+        default: "v0.1.0"
+        type: string
+      quant:
+        description: "Mobile manifest quant profile label (Q4_0 LoRA, IQ4_XS/IQ2_S base manifest)"
+        required: false
+        default: "q4_0"
+        type: choice
+        options:
+          - q4_0
+          - iq4_xs
+          - iq2_s
+      benchmark_steps:
+        description: "Number of 16-token blocks benchmarked for the release summary"
+        required: false
+        default: "4"
+        type: string
+
+concurrency:
+  group: mobile-release-${{ github.event.client_payload.version || inputs.version || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+
+jobs:
+  release-mobile:
+    name: Pack, benchmark, and publish mobile release
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install project dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "torch>=2.4" "mlx>=0.18" numpy pyyaml safetensors huggingface_hub
+          if [ -f requirements.txt ]; then
+            python -m pip install -r requirements.txt
+          fi
+          if [ -f pyproject.toml ]; then
+            python -m pip install -e .
+          fi
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_ADAPTER_REPO: ${{ github.event.client_payload.adapter_repo }}
+          EVENT_ADAPTER_REVISION: ${{ github.event.client_payload.adapter_revision }}
+          EVENT_BASE_MODEL: ${{ github.event.client_payload.base_model }}
+          EVENT_VERSION: ${{ github.event.client_payload.version }}
+          EVENT_QUANT: ${{ github.event.client_payload.quant }}
+          EVENT_BENCHMARK_STEPS: ${{ github.event.client_payload.benchmark_steps }}
+          INPUT_ADAPTER_REPO: ${{ inputs.adapter_repo }}
+          INPUT_ADAPTER_REVISION: ${{ inputs.adapter_revision }}
+          INPUT_BASE_MODEL: ${{ inputs.base_model }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_QUANT: ${{ inputs.quant }}
+          INPUT_BENCHMARK_STEPS: ${{ inputs.benchmark_steps }}
+        run: |
+          set -euo pipefail
+
+          ADAPTER_REPO="${EVENT_ADAPTER_REPO:-${INPUT_ADAPTER_REPO:-lwar780/qwen4dro-adapter}}"
+          ADAPTER_REVISION="${EVENT_ADAPTER_REVISION:-${INPUT_ADAPTER_REVISION:-main}}"
+          BASE_MODEL="${EVENT_BASE_MODEL:-${INPUT_BASE_MODEL:-Qwen/Qwen4-Image}}"
+          VERSION="${EVENT_VERSION:-${INPUT_VERSION:-}}"
+          QUANT="${EVENT_QUANT:-${INPUT_QUANT:-q4_0}}"
+          BENCHMARK_STEPS="${EVENT_BENCHMARK_STEPS:-${INPUT_BENCHMARK_STEPS:-4}}"
+
+          if [ -z "${VERSION}" ]; then
+            VERSION="mobile-${GITHUB_RUN_NUMBER}"
+          fi
+          case "${VERSION}" in
+            v*) TAG="${VERSION}" ;;
+            *) TAG="v${VERSION}" ;;
+          esac
+
+          if ! [[ "${ADAPTER_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid adapter_repo '${ADAPTER_REPO}'; expected owner/repo"
+            exit 1
+          fi
+          if ! [[ "${ADAPTER_REVISION}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::Invalid adapter_revision '${ADAPTER_REVISION}'"
+            exit 1
+          fi
+          if ! [[ "${BASE_MODEL}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid base_model '${BASE_MODEL}'; expected owner/repo"
+            exit 1
+          fi
+          if ! [[ "${TAG}" =~ ^v[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::Invalid release version '${VERSION}' (resolved tag '${TAG}')"
+            exit 1
+          fi
+          case "${QUANT}" in
+            q4_0|iq4_xs|iq2_s|int4|int8|fp16) ;;
+            *)
+              echo "::error::Unsupported quant '${QUANT}'; expected q4_0, iq4_xs, iq2_s, int4, int8, or fp16"
+              exit 1
+              ;;
+          esac
+          if ! [[ "${BENCHMARK_STEPS}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::benchmark_steps must be a positive integer, got '${BENCHMARK_STEPS}'"
+            exit 1
+          fi
+
+          {
+            echo "ADAPTER_REPO=${ADAPTER_REPO}"
+            echo "ADAPTER_REVISION=${ADAPTER_REVISION}"
+            echo "BASE_MODEL=${BASE_MODEL}"
+            echo "TAG=${TAG}"
+            echo "QUANT=${QUANT}"
+            echo "BENCHMARK_STEPS=${BENCHMARK_STEPS}"
+          } >> "${GITHUB_ENV}"
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "adapter_repo=${ADAPTER_REPO}"
+            echo "adapter_revision=${ADAPTER_REVISION}"
+            echo "base_model=${BASE_MODEL}"
+            echo "quant=${QUANT}"
+            echo "benchmark_steps=${BENCHMARK_STEPS}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Resolved release tag ${TAG} for ${ADAPTER_REPO}@${ADAPTER_REVISION} (quant=${QUANT})"
+
+      - name: Download Hugging Face adapter
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/adapter
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from huggingface_hub import snapshot_download
+
+          repo_id = os.environ["ADAPTER_REPO"]
+          revision = os.environ.get("ADAPTER_REVISION") or "main"
+          token = os.environ.get("HF_TOKEN") or None
+          destination = Path("artifacts/adapter")
+          destination.mkdir(parents=True, exist_ok=True)
+
+          path = snapshot_download(
+              repo_id=repo_id,
+              revision=revision,
+              local_dir=str(destination),
+              token=token,
+          )
+          print(f"Downloaded adapter {repo_id}@{revision} to {path}")
+          PY
+
+          if [ -z "$(ls -A artifacts/adapter)" ]; then
+            echo "::error::Adapter download produced no files in artifacts/adapter"
+            exit 1
+          fi
+
+          ADAPTER_FILE="$(find artifacts/adapter -type f \( -name '*.safetensors' -o -name '*.npz' \) | sort | head -n 1)"
+          if [ -z "${ADAPTER_FILE}" ]; then
+            echo "::error::No .safetensors or .npz adapter file found in artifacts/adapter"
+            exit 1
+          fi
+          echo "ADAPTER_FILE=${ADAPTER_FILE}" >> "${GITHUB_ENV}"
+          echo "Using downloaded adapter file ${ADAPTER_FILE}"
+
+      - name: Run mobile_pack and benchmark
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist logs reports
+
+          python -m qwen4_diffusion.export.mobile_pack \
+            --adapter "${ADAPTER_FILE}" \
+            --out-dir dist/mobile \
+            --version "${TAG}" \
+            --target-mb 82 \
+            --check-abi \
+            2>&1 | tee logs/mobile_pack.log
+
+          python -m qwen4_diffusion.inference.speculative_diffusion \
+            --dry-run \
+            --blocks "${BENCHMARK_STEPS}" \
+            --passes 2 \
+            --backend numpy \
+            > reports/benchmark.json 2> logs/benchmark.stderr.log
+          cat reports/benchmark.json logs/benchmark.stderr.log > logs/benchmark.log
+
+          {
+            echo "## Qwen4 Mobile Release \`${TAG}\`"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Version | \`${TAG}\` |"
+            echo "| Adapter | \`${ADAPTER_REPO}@${ADAPTER_REVISION}\` |"
+            echo "| Base model | \`${BASE_MODEL}\` |"
+            echo "| Quantization | \`${QUANT}\` |"
+            echo "| Benchmark steps | \`${BENCHMARK_STEPS}\` |"
+            echo
+            echo "### Mobile pack"
+            echo
+            echo '```text'
+            cat logs/mobile_pack.log
+            echo '```'
+            echo
+            echo "### Benchmark"
+            echo
+            echo '```text'
+            cat logs/benchmark.log
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Package mobile bundle and checksums
+        run: |
+          set -euo pipefail
+          if [ ! -d dist/mobile ]; then
+            echo "::error::mobile_pack did not create dist/mobile"
+            exit 1
+          fi
+          if [ -z "$(ls -A dist/mobile)" ]; then
+            echo "::error::dist/mobile is empty"
+            exit 1
+          fi
+
+          python - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import tarfile
+
+          tag = os.environ["TAG"]
+          dist = pathlib.Path("dist")
+          archive = dist / f"qwen4-mobile-{tag}.tar.gz"
+
+          with tarfile.open(archive, "w:gz") as tar:
+              tar.add(dist / "mobile", arcname="mobile")
+
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+          checksum = archive.with_name(archive.name + ".sha256")
+          checksum.write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+          print(f"Created {archive} ({archive.stat().st_size} bytes)")
+          print(f"SHA256 {digest}")
+          PY
+
+          ls -lh dist
+
+      - name: Upload mobile release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen4-mobile-${{ steps.meta.outputs.tag }}
+          path: |
+            dist/qwen4-mobile-${{ steps.meta.outputs.tag }}.tar.gz
+            dist/qwen4-mobile-${{ steps.meta.outputs.tag }}.tar.gz.sha256
+            dist/mobile/**
+            reports/benchmark.json
+            logs/*.log
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish versioned GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          cat > release-notes.md <<EOF
+          # Qwen4 Mobile ${TAG}
+
+          Mobile bundle built from the Hugging Face adapter supplied to this workflow run.
+
+          | Field | Value |
+          | --- | --- |
+          | Release | \`${TAG}\` |
+          | Adapter | \`${ADAPTER_REPO}@${ADAPTER_REVISION}\` |
+          | Base model | \`${BASE_MODEL}\` |
+          | Quantization | \`${QUANT}\` |
+          | Benchmark steps | \`${BENCHMARK_STEPS}\` |
+          | Commit | \`${GITHUB_SHA}\` |
+          | Workflow run | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |
+          EOF
+
+          assets=(
+            "dist/qwen4-mobile-${TAG}.tar.gz"
+            "dist/qwen4-mobile-${TAG}.tar.gz.sha256"
+          )
+          if [ -f dist/mobile/manifest.json ]; then
+            assets+=("dist/mobile/manifest.json")
+          fi
+          if [ -f dist/mobile/abi_report.json ]; then
+            assets+=("dist/mobile/abi_report.json")
+          fi
+          if [ -f reports/benchmark.json ]; then
+            assets+=("reports/benchmark.json")
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${assets[@]}" --clobber
+            gh release edit "${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" "${assets[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "Qwen4 Mobile ${TAG}" \
+              --notes-file release-notes.md
+          fi
+
+          RELEASE_URL="$(gh release view "${TAG}" --json url --jq .url)"
+          {
+            echo
+            echo "Published GitHub Release: ${RELEASE_URL}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "Published GitHub Release: ${RELEASE_URL}"

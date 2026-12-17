@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qwen4-hybrid-diffusion"
+version = "0.1.0"
+description = "Qwen4 hybrid diffusion model, kernels, training, inference, and mobile export tools"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+core = ["numpy"]
+cuda = ["torch", "triton", "huggingface_hub", "safetensors"]
+mlx = ["mlx", "huggingface_hub", "safetensors"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["qwen4_diffusion*"]
