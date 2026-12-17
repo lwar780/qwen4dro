@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a patched llama-server with DFlash2 adaptive draft length support
-# (--spec-draft-adaptive, from llama.cpp PR 565) on top of a pinned llama.cpp
+# (--spec-draft-adaptive, from llama.cpp PR 565) and batch-invariant execution
+# (--batch-invariant, from llama.cpp PR 32081) on top of a pinned llama.cpp
 # commit that already carries --spec-draft-p-min / --spec-draft-n-min.
 set -euo pipefail
 
@@ -10,21 +11,24 @@ SRC_DIR=${LLAMA_ADAPTIVE_SRC:-$HOME/src/llama.cpp-adaptive}
 BUILD_DIR=${LLAMA_ADAPTIVE_BUILD:-$SRC_DIR/build}
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PATCH_FILE=${LLAMA_ADAPTIVE_PATCH:-$SCRIPT_DIR/../patches/llama-cpp-dflash2-adaptive.patch}
+BATCH_INVARIANT_PATCH_FILE=${LLAMA_BATCH_INVARIANT_PATCH:-$SCRIPT_DIR/../patches/llama-cpp-batch-invariant.patch}
 
 usage() {
   cat <<'USAGE'
 Usage: build_llama_cpp_adaptive.sh [--help]
 
 Fetches the pinned llama.cpp source (if absent), applies the DFlash2 adaptive
-draft patch, and builds the llama-server target with CMake/Ninja and Metal on
-Apple Silicon. Prints the resulting binary path.
+draft patch followed by the batch-invariant patch, and builds the llama-server
+target with CMake/Ninja and Metal on Apple Silicon. Prints the resulting binary
+path.
 
 Environment overrides:
-  LLAMA_ADAPTIVE_SRC    source checkout (default: $HOME/src/llama.cpp-adaptive)
-  LLAMA_ADAPTIVE_BUILD  CMake build directory (default: $LLAMA_ADAPTIVE_SRC/build)
-  LLAMA_ADAPTIVE_PATCH  patch file (default: ../patches/llama-cpp-dflash2-adaptive.patch)
-  LLAMA_REPO_URL        llama.cpp git remote (default: https://github.com/unslothai/llama.cpp.git)
-  LLAMA_BUILD_JOBS      parallel build jobs (default: detected CPU count)
+  LLAMA_ADAPTIVE_SRC           source checkout (default: $HOME/src/llama.cpp-adaptive)
+  LLAMA_ADAPTIVE_BUILD         CMake build directory (default: $LLAMA_ADAPTIVE_SRC/build)
+  LLAMA_ADAPTIVE_PATCH         adaptive patch file (default: ../patches/llama-cpp-dflash2-adaptive.patch)
+  LLAMA_BATCH_INVARIANT_PATCH  batch-invariant patch file (default: ../patches/llama-cpp-batch-invariant.patch)
+  LLAMA_REPO_URL               llama.cpp git remote (default: https://github.com/unslothai/llama.cpp.git)
+  LLAMA_BUILD_JOBS             parallel build jobs (default: detected CPU count)
 
 Pinned llama.cpp commit:
   1579b02545274244eb159d204218d8dfab37baf0 (v1.1.1, includes PR 25246 flags)
@@ -57,10 +61,12 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-if [[ ! -f "$PATCH_FILE" ]]; then
-  echo "error: patch file not found: $PATCH_FILE" >&2
-  exit 1
-fi
+for patch_file in "$PATCH_FILE" "$BATCH_INVARIANT_PATCH_FILE"; do
+  if [[ ! -f "$patch_file" ]]; then
+    echo "error: patch file not found: $patch_file" >&2
+    exit 1
+  fi
+done
 
 if [[ -z "${LLAMA_BUILD_JOBS:-}" ]]; then
   if command -v sysctl >/dev/null 2>&1; then
@@ -100,15 +106,17 @@ if [[ "$current_commit" != "$PINNED_COMMIT" ]]; then
 fi
 echo "llama.cpp source: ${SRC_DIR} at ${current_commit}"
 
-if git -C "$SRC_DIR" apply --check "$PATCH_FILE" >/dev/null 2>&1; then
-  git -C "$SRC_DIR" apply "$PATCH_FILE"
-  echo "Applied patch: $(basename -- "$PATCH_FILE")"
-elif git -C "$SRC_DIR" apply --reverse --check "$PATCH_FILE" >/dev/null 2>&1; then
-  echo "Patch already applied: $(basename -- "$PATCH_FILE")"
-else
-  echo "error: $PATCH_FILE does not apply cleanly to $SRC_DIR" >&2
-  exit 1
-fi
+for patch_file in "$PATCH_FILE" "$BATCH_INVARIANT_PATCH_FILE"; do
+  if git -C "$SRC_DIR" apply --check "$patch_file" >/dev/null 2>&1; then
+    git -C "$SRC_DIR" apply "$patch_file"
+    echo "Applied patch: $(basename -- "$patch_file")"
+  elif git -C "$SRC_DIR" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
+    echo "Patch already applied: $(basename -- "$patch_file")"
+  else
+    echo "error: $patch_file does not apply cleanly to $SRC_DIR" >&2
+    exit 1
+  fi
+done
 
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -129,12 +137,12 @@ if [[ ! -x "$BIN" ]]; then
 fi
 
 help_output=$("$BIN" --help 2>&1 || true)
-for flag in --spec-draft-adaptive --spec-draft-p-min --spec-draft-n-min; do
+for flag in --spec-draft-adaptive --spec-draft-p-min --spec-draft-n-min --batch-invariant; do
   if ! grep -Fq -- "$flag" <<<"$help_output"; then
     echo "error: built llama-server does not advertise $flag" >&2
     exit 1
   fi
 done
 
-echo "Built patched llama-server with DFlash2 adaptive drafting:"
+echo "Built patched llama-server with DFlash2 adaptive drafting and batch invariance:"
 echo "$BIN"

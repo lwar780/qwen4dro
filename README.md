@@ -454,7 +454,7 @@ The Colab notebook and `trainer.py` also support the `qwen4-training-complete` e
 
 The Mac baseline service (`~/bin/qwen4`, port 8092) runs autoregressive Qwen4 with the built-in MTP head. For block-diffusion drafting, use a DFlash2 drafter with stock `llama-server`; the target model verifies each drafted block and commits the accepted prefix.
 
-`scripts/serve_qwen4_spec.sh` launches either mode with the same memory-safe flags:
+`scripts/serve_qwen4_spec.sh` launches any of the three modes with the same memory-safe flags:
 
 ```bash
 # Baseline built-in MTP (port 8092 by default)
@@ -462,9 +462,12 @@ scripts/serve_qwen4_spec.sh baseline 8092
 
 # DFlash2 block-diffusion drafter (default n-max=3 on this target)
 scripts/serve_qwen4_spec.sh dflash2 8093
+
+# Vanilla decoding: no speculative flags, default alias qwen4-vanilla, no drafter needed
+QWEN4_BATCH_INVARIANT=1 scripts/serve_qwen4_spec.sh vanilla 8092
 ```
 
-Only one full Qwen4 server should run on a 36 GB M3 Pro at a time. Stop the baseline service before launching the alternate mode. Configure paths and behavior with `QWEN4_MODEL`, `QWEN4_PLE`, `QWEN4_DRAFTER`, `QWEN4_LORA`, `QWEN4_CTX`, `QWEN4_NMAX`, `QWEN4_ADAPTIVE`, `QWEN4_P_MIN`, `QWEN4_N_MIN`, `QWEN4_EXTRA_ARGS`, `QWEN4_ALIAS`, and `LLAMA_SERVER`; inspect `scripts/serve_qwen4_spec.sh --help` for details.
+Only one full Qwen4 server should run on a 36 GB M3 Pro at a time. Stop the baseline service before launching the alternate mode. Configure paths and behavior with `QWEN4_MODEL`, `QWEN4_PLE`, `QWEN4_DRAFTER`, `QWEN4_LORA`, `QWEN4_CTX`, `QWEN4_NMAX`, `QWEN4_ADAPTIVE`, `QWEN4_P_MIN`, `QWEN4_N_MIN`, `QWEN4_BATCH_INVARIANT`, `QWEN4_EXTRA_ARGS`, `QWEN4_ALIAS`, and `LLAMA_SERVER`; inspect `scripts/serve_qwen4_spec.sh --help` for details.
 
 Adaptive drafting and confidence pruning use flags from llama.cpp PR 565 (`--spec-draft-adaptive`, an acceptance-rate-adaptive draft-length policy) and PR 25246 (`--spec-draft-p-min` and `--spec-draft-n-min`, per-token confidence pruning with a minimum draft length). Stock `llama-server` does not support `--spec-draft-adaptive`; the serve script probes `llama-server --help` and fails with a pointer to `scripts/build_llama_cpp_adaptive.sh` if the chosen binary lacks it. Build the patched binary with that script, then point `LLAMA_SERVER` at it:
 
@@ -484,6 +487,28 @@ QWEN4_ADAPTIVE=1 QWEN4_P_MIN=0.30 QWEN4_N_MIN=2 \
 
 With `QWEN4_ADAPTIVE=1`, DFlash2 defaults to `n_max=7` (instead of 3) so the adaptive policy has room to grow or shrink; an explicit `QWEN4_NMAX` always overrides the default. `QWEN4_P_MIN` maps to `--spec-draft-p-min VALUE` and `QWEN4_N_MIN` maps to `--spec-draft-n-min VALUE` when non-empty; both are passed through unchanged. The serve script still works with the stock binary when `QWEN4_ADAPTIVE` is unset/0.
 
+### Batch-invariant greedy verification and external vanilla reference
+
+Speculative decoding is only quality-equivalent to vanilla decoding when greedy verification is bitwise repeatable across batch shapes. Set `QWEN4_BATCH_INVARIANT=1` to pass `--batch-invariant` to `llama-server`; the serve script probes the selected binary's `--help` (skipped for the basename `echo` test stub) and exits nonzero with a clear message if the binary does not advertise the flag. Use the same setting when generating a vanilla reference and when sweeping speculative configs so draft verification and vanilla target logits follow the same batch-invariant kernels.
+
+Reliability-gated sweep flow with an external vanilla reference (same suite, thinking mode, context, and LoRA):
+
+```bash
+# 1. Start a vanilla batch-invariant reference server (no speculative flags).
+QWEN4_BATCH_INVARIANT=1 scripts/serve_qwen4_spec.sh vanilla 8092
+
+# 2. In another shell, capture the reference report with qwen4_spec_bench.py.
+python scripts/qwen4_spec_bench.py --url http://127.0.0.1:8092 --model qwen4-vanilla \
+  --suite full --thinking off --out /tmp/qwen4_vanilla_ref.json
+
+# 3. Stop the vanilla server, then run the sweep against the external report.
+QWEN4_BATCH_INVARIANT=1 python scripts/qwen4_spec_sweep.py --port 8093 \
+  --suite full --thinking off --reference-json /tmp/qwen4_vanilla_ref.json \
+  --out /tmp/qwen4_sweep_external.json
+```
+
+With `--reference-json PATH`, the sweep loads the prior `qwen4_spec_bench.py` JSON report's `results` list and labels the quality reference `external` instead of using in-run `fixed3`; exact-match, truncated counts, similarity, speedup, and per-class regression gate checks all compare against that external report. Without `--reference-json`, the default in-run `fixed3` reference behavior is unchanged. `--mode vanilla` or `--mode baseline` can also launch those serve modes from the sweep itself (default `--mode dflash2`), but the reliability reference is normally produced by `qwen4_spec_bench.py` against a manually launched batch-invariant vanilla server as above.
+
 `scripts/qwen4_spec_bench.py` posts a generic prompt suite to any OpenAI-compatible endpoint, records tok/s, wall-clock tok/s, draft acceptance, and finish reason, and can compare outputs against a saved JSON report. By default it disables model thinking via `chat_template_kwargs {"enable_thinking": false}` so quality compares final answers/content rather than mid-reasoning traces; use `--thinking on` to enable thinking or `--thinking default` to omit the kwargs. Its default remains the original four-prompt flow for backwards compatibility; `--suite full` switches to `scripts/qwen4_eval_prompts.json`, a stratified PII-free suite with three prompts each for code, JSON, reasoning, and prose plus one programmatically generated ~2.5k-token long-context fact/question case:
 
 ```bash
@@ -494,7 +519,7 @@ python scripts/qwen4_spec_bench.py --url http://127.0.0.1:8093 --model qwen4-dfl
 python scripts/qwen4_spec_bench.py --url http://127.0.0.1:8092 --model qwen4-davidau --reference /tmp/dflash2.json
 ```
 
-`scripts/qwen4_spec_sweep.py` runs the fixed and adaptive configs sequentially on one port: it starts the DFlash2 server, waits for `/health`, runs the full stratified prompt suite greedily (`temperature=0`), terminates the server, and repeats. The default sweep covers `fixed3`, `fixed7`, `fixed7_p30`, `fixed7_p50`, `adaptive7`, `adaptive7_p30`, and `adaptive7_p50` (p_min/n_min behavior first, then adaptive configs), and supports an optional fifth `nmin` field (`name:nmax:adaptive:pmin:nmin`), for example `fixed7_nmin2_p30:7:0:0.30:2`. It runs with thinking off by default (`--thinking on` overrides), compares every config against `fixed3` from the same run and suite, reports per-class exact-match count, truncated-answer count, mean/min difflib similarity, draft acceptance rate, and wall-clock tok/s plus speedup, and prints compact Markdown tables and PASS/FAIL per config. The quality gate defaults are mean similarity >= 0.97, min prompt similarity >= 0.90, overall speedup >= 1.0, and no per-class speedup regression worse than 10%; override with `--min-mean-similarity`, `--min-prompt-similarity`, `--min-speedup`, and `--max-class-regression`, or disable with `--no-gate`. It refuses to start if the baseline port 8092 is healthy (run `~/bin/qwen4 stop` first) or if the target port is already listening, and writes JSON to `--out`:
+`scripts/qwen4_spec_sweep.py` runs the fixed and adaptive configs sequentially on one port: it starts the selected server (`--mode dflash2|vanilla|baseline`, default `dflash2`), waits for `/health`, runs the full stratified prompt suite greedily (`temperature=0`), terminates the server, and repeats. The default sweep covers `fixed3`, `fixed7`, `fixed7_p30`, `fixed7_p50`, `adaptive7`, `adaptive7_p30`, and `adaptive7_p50` (p_min/n_min behavior first, then adaptive configs), and supports an optional fifth `nmin` field (`name:nmax:adaptive:pmin:nmin`), for example `fixed7_nmin2_p30:7:0:0.30:2`. It runs with thinking off by default (`--thinking on` overrides), compares every config against `fixed3` from the same run and suite (or against a prior JSON report via `--reference-json PATH`, reference name `external`), reports per-class exact-match count, truncated-answer count, mean/min difflib similarity, draft acceptance rate, and wall-clock tok/s plus speedup, and prints compact Markdown tables and PASS/FAIL per config. The quality gate defaults are mean similarity >= 0.97, min prompt similarity >= 0.90, overall speedup >= 1.0, and no per-class speedup regression worse than 10%; override with `--min-mean-similarity`, `--min-prompt-similarity`, `--min-speedup`, and `--max-class-regression`, or disable with `--no-gate`. It refuses to start if the baseline port 8092 is healthy (run `~/bin/qwen4 stop` first) or if the target port is already listening, and writes JSON to `--out`:
 
 ```bash
 # Homebrew binary sweep (non-adaptive fixed/p_min/n_min configs)

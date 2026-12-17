@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Sequentially sweep Qwen4 DFlash2 speculative-serving configurations.
+"""Sequentially sweep Qwen4 speculative-serving configurations.
 
-For each config this starts ``scripts/serve_qwen4_spec.sh dflash2`` on a port,
+For each config this starts ``scripts/serve_qwen4_spec.sh <mode>`` on a port,
 waits for /health, runs the generic prompt suite, shuts the server down, and
-records throughput, draft acceptance, per-class quality versus the fixed3
-reference, and a configurable quality gate.
+records throughput, draft acceptance, per-class quality versus the in-run
+fixed3 reference (or an external vanilla JSON report via --reference-json),
+and a configurable quality gate.
 """
 from __future__ import annotations
 
@@ -108,6 +109,22 @@ def parse_configs(spec: str) -> list[Config]:
     return configs
 
 
+def load_reference_json(path: str) -> list[dict[str, Any]]:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            obj = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"failed to load reference JSON {path}: {exc}") from exc
+    results = obj.get("results") if isinstance(obj, dict) else obj
+    if not isinstance(results, list) or not results:
+        raise ValueError(
+            f"reference JSON {path} must contain a non-empty 'results' list"
+        )
+    if not all(isinstance(item, dict) for item in results):
+        raise ValueError(f"reference JSON {path} has non-object result entries")
+    return results
+
+
 def port_listening(port: int, host: str = "127.0.0.1") -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.5)
@@ -194,6 +211,14 @@ def _case_id(item: dict[str, Any]) -> str:
     return str(item.get("case_id") or item.get("name") or "")
 
 
+def _prompt_class(item: Any) -> str:
+    if isinstance(item, dict):
+        return str(item.get("class", "general"))
+    if isinstance(item, (list, tuple)) and len(item) >= 3:
+        return str(item[2])
+    return "general"
+
+
 def _ratio(value: float, base: float) -> float | None:
     if base <= 0:
         return None
@@ -216,7 +241,12 @@ def summarize_items(
         ref = ref_by_case.get(_case_id(item))
         if ref is not None:
             text = item.get("text", "") or ""
-            ref_text = ref.get("text", "") or ""
+            ref_text = (
+                ref.get("text")
+                or ref.get("content")
+                or ref.get("reasoning_content")
+                or ""
+            )
             if text == ref_text:
                 exact += 1
             similarities.append(difflib.SequenceMatcher(None, text, ref_text).ratio())
@@ -350,7 +380,12 @@ def format_markdown(rows: list[dict[str, Any]], reference_name: str | None) -> s
             )
     if reference_name:
         lines.append("")
-        lines.append(f"Quality reference: {reference_name} (fixed baseline, same run/suite).")
+        if reference_name == "external":
+            lines.append("Quality reference: external (prior JSON report).")
+        else:
+            lines.append(
+                f"Quality reference: {reference_name} (fixed baseline, same run/suite)."
+            )
     return "\n".join(lines)
 
 
@@ -381,8 +416,24 @@ def main() -> int:
         help="prompt suite: full uses scripts/qwen4_eval_prompts.json (default); default keeps the original 4 prompts",
     )
     parser.add_argument("--prompts-file", default="", help="custom JSON prompt resource (overrides --suite)")
+    parser.add_argument(
+        "--reference-json",
+        default="",
+        help="prior qwen4_spec_bench JSON report to use as the quality reference "
+        "for all configs (reference name: external) instead of in-run fixed3",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("dflash2", "vanilla", "baseline"),
+        default="dflash2",
+        help="serve_qwen4_spec.sh mode to launch for each config (default dflash2)",
+    )
     parser.add_argument("--out", default="", help="write JSON sweep report here")
-    parser.add_argument("--model", default="", help="API model alias (default: QWEN4_ALIAS or qwen4-dflash2)")
+    parser.add_argument(
+        "--model",
+        default="",
+        help="API model alias (default: QWEN4_ALIAS or qwen4-<mode>)",
+    )
     parser.add_argument("--serve-script", default="", help="path to serve_qwen4_spec.sh")
     parser.add_argument("--no-gate", action="store_true", help="report metrics but do not fail on gate thresholds")
     parser.add_argument("--min-mean-similarity", type=float, default=0.97)
@@ -427,7 +478,15 @@ def main() -> int:
 
     serve_script = Path(args.serve_script) if args.serve_script else Path(__file__).resolve().parent / "serve_qwen4_spec.sh"
     env = os.environ.copy()
-    model = args.model or env.get("QWEN4_ALIAS") or "qwen4-dflash2"
+    model = args.model or env.get("QWEN4_ALIAS") or f"qwen4-{args.mode}"
+
+    external_reference_results: list[dict[str, Any]] | None = None
+    if args.reference_json:
+        try:
+            external_reference_results = load_reference_json(args.reference_json)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     try:
         if args.prompts_file:
@@ -441,7 +500,7 @@ def main() -> int:
         return 2
 
     if args.dry_run:
-        class_counts = Counter(str(item.get("class", "general")) for item in prompts)
+        class_counts = Counter(_prompt_class(item) for item in prompts)
         print(f"Dry run: {len(configs)} config(s) sequentially on port {args.port} (model {model})")
         print(f"serve script: {serve_script}")
         print(
@@ -455,10 +514,14 @@ def main() -> int:
                 f"QWEN4_ADAPTIVE={cfg_env['QWEN4_ADAPTIVE']} "
                 f"QWEN4_P_MIN={cfg_env['QWEN4_P_MIN']!r} "
                 f"QWEN4_N_MIN={cfg_env['QWEN4_N_MIN']!r} "
-                f"cmd={serve_script} dflash2 {args.port}"
+                f"cmd={serve_script} {args.mode} {args.port}"
             )
+        if external_reference_results is not None:
+            ref_desc = f"external ({args.reference_json}, {len(external_reference_results)} results)"
+        else:
+            ref_desc = "fixed3 (same run/suite)"
         print(
-            f"quality reference: fixed3 (same run/suite); gate: "
+            f"quality reference: {ref_desc}; gate: "
             f"mean_sim>={args.min_mean_similarity}, min_sim>={args.min_prompt_similarity}, "
             f"speedup>={args.min_speedup}, class regression<={args.max_class_regression:.0%}"
         )
@@ -513,7 +576,7 @@ def main() -> int:
         pgid: int | None = None
         try:
             log = tempfile.TemporaryFile()
-            cmd = [str(serve_script), "dflash2", str(args.port)]
+            cmd = [str(serve_script), args.mode, str(args.port)]
             proc = subprocess.Popen(
                 cmd,
                 env=server_env(cfg, env),
@@ -565,16 +628,20 @@ def main() -> int:
         })
 
     successful = [row for row in raw_rows if "report" in row]
-    reference_row = next((row for row in successful if row["config"] == "fixed3"), None)
-    if reference_row is None and successful:
-        reference_row = successful[0]
-    reference_name = reference_row["config"] if reference_row is not None else None
-    if reference_name and reference_name != "fixed3":
-        print(
-            f"warning: fixed3 not in run; using {reference_name} as quality reference.",
-            file=sys.stderr,
-        )
-    reference_results = reference_row["report"]["results"] if reference_row is not None else None
+    if external_reference_results is not None:
+        reference_name = "external"
+        reference_results = external_reference_results
+    else:
+        reference_row = next((row for row in successful if row["config"] == "fixed3"), None)
+        if reference_row is None and successful:
+            reference_row = successful[0]
+        reference_name = reference_row["config"] if reference_row is not None else None
+        if reference_name and reference_name != "fixed3":
+            print(
+                f"warning: fixed3 not in run; using {reference_name} as quality reference.",
+                file=sys.stderr,
+            )
+        reference_results = reference_row["report"]["results"] if reference_row is not None else None
 
     rows: list[dict[str, Any]] = []
     gate_failed = False
@@ -641,7 +708,9 @@ def main() -> int:
         "max_tokens": args.max_tokens,
         "temperature": args.temperature,
         "thinking": args.thinking,
+        "mode": args.mode,
         "reference_config": reference_name,
+        "reference_json": args.reference_json or None,
         "gate": {
             "enabled": not args.no_gate,
             "min_mean_similarity": args.min_mean_similarity,
