@@ -1,0 +1,103 @@
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index e88a12e..4b76995 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -5,6 +5,67 @@
+ 
+ #include <algorithm>
+ #include <cinttypes>
++#include <cstdlib>
++#include <fstream>
++#include <vector>
++
++#include "ggml-backend.h"
++
++// Optional sidecar hidden-state bridge: binary file = int32 dim, int32 layer, float32 weight[dim], float32 bias[dim]
++struct qwen4_bridge_data {
++    bool loaded = false;
++    int32_t layer = -1;
++    std::vector<float> w;
++    std::vector<float> b;
++};
++
++static qwen4_bridge_data & qwen4_bridge_get() {
++    static qwen4_bridge_data data;
++    static bool attempted = false;
++    if (!attempted) {
++        attempted = true;
++        const char * path = std::getenv("QWEN4_BRIDGE_FILE");
++        if (path && *path) {
++            std::ifstream f(path, std::ios::binary);
++            int32_t dim = 0, layer = -1;
++            if (f.read(reinterpret_cast<char *>(&dim), sizeof(dim)) &&
++                f.read(reinterpret_cast<char *>(&layer), sizeof(layer)) && dim > 0) {
++                data.w.resize(dim);
++                data.b.resize(dim);
++                if (f.read(reinterpret_cast<char *>(data.w.data()), dim * sizeof(float)) &&
++                    f.read(reinterpret_cast<char *>(data.b.data()), dim * sizeof(float))) {
++                    data.layer = layer;
++                    data.loaded = true;
++                }
++            }
++        }
++    }
++    return data;
++}
++
++class llm_graph_input_qwen4_bridge : public llm_graph_input_i {
++public:
++    llm_graph_input_qwen4_bridge(ggml_tensor * w, ggml_tensor * b) : w(w), b(b) {}
++    virtual ~llm_graph_input_qwen4_bridge() = default;
++
++    void set_input(const llama_ubatch * ubatch) override {
++        GGML_UNUSED(ubatch);
++        auto & data = qwen4_bridge_get();
++        if (!data.loaded) {
++            return;
++        }
++        ggml_backend_tensor_set(w, data.w.data(), 0, data.w.size() * sizeof(float));
++        ggml_backend_tensor_set(b, data.b.data(), 0, data.b.size() * sizeof(float));
++    }
++
++    bool can_reuse(const llm_graph_params & params) override {
++        GGML_UNUSED(params);
++        return true;
++    }
++
++    ggml_tensor * w;
++    ggml_tensor * b;
++};
+ 
+ // bad metadata must be catchable: GGML_ASSERT aborts the whole process
+ static void qwen4exp_require_nonzero(const llama_model_loader & ml, llm_kv kid, uint32_t value) {
+@@ -504,7 +565,30 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     // make sure hc_init is in the same graph split as the first layer (-sm tensor)
+     ggml_build_forward_expand(gf, res_hc);
+ 
++    ggml_tensor * bridge_w = nullptr;
++    ggml_tensor * bridge_b = nullptr;
++    auto & bridge_data = qwen4_bridge_get();
++    if (bridge_data.loaded) {
++        bridge_w = ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_embd);
++        bridge_b = ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_embd);
++        ggml_set_input(bridge_w);
++        ggml_set_input(bridge_b);
++        ggml_set_name(bridge_w, "qwen4_bridge_w");
++        ggml_set_name(bridge_b, "qwen4_bridge_b");
++        auto bridge_inp = std::make_unique<llm_graph_input_qwen4_bridge>(bridge_w, bridge_b);
++        res->add_input(std::move(bridge_inp));
++    }
++
+     for (int il = 0; il < n_layer; ++il) {
++        if (bridge_w != nullptr && il == bridge_data.layer) {
++            const int64_t nt = res_hc->ne[2];
++            ggml_tensor * w3 = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, bridge_w, n_embd, 1, 1), n_embd, hc, nt, 1);
++            ggml_tensor * b3 = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, bridge_b, n_embd, 1, 1), n_embd, hc, nt, 1);
++            res_hc = ggml_add(ctx0, res_hc, ggml_mul(ctx0, res_hc, w3));
++            res_hc = ggml_add(ctx0, res_hc, b3);
++            cb(res_hc, "qwen4_bridge", il);
++        }
++
+         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
+             cb(res->t_layer_inp[il], "layer_inp", il);

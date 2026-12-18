@@ -1,0 +1,11 @@
+{
+  "mode": "layer28 diagonal bridge wired into qwen4exp generation graph",
+  "prompts": 4,
+  "max_tokens": 48,
+  "temperature": 0,
+  "avg_similarity_vs_control": 0.8276,
+  "exact_matches": "1/4",
+  "bridge_tps": [40.2, 40.7, 42.6, 43.1],
+  "control_tps": [41.0, 36.9, 42.7, 43.7],
+  "decision": "No clear end-to-end quality or speed gain; stop at wiring/validation stage."
+}
