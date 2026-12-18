@@ -1,0 +1,230 @@
+{
+  "12": {
+    "layer": 12,
+    "n_samples": 101,
+    "train_samples": 80,
+    "val_samples": 21,
+    "dim": 2048,
+    "noise": 0.5,
+    "std": 0.09105279296636581,
+    "best_loops": 1,
+    "best_relative_mse_reduction": 0.4009839279879942,
+    "loops": {
+      "1": {
+        "loops": 1,
+        "mse_in": 0.004807358141988516,
+        "mse_out": 0.002879684790968895,
+        "relative_mse_reduction": 0.4009839279879942,
+        "cos_in": 0.8939110040664673,
+        "cos_out": 0.8560116291046143
+      },
+      "2": {
+        "loops": 2,
+        "mse_in": 0.004807358141988516,
+        "mse_out": 0.003568971063941717,
+        "relative_mse_reduction": 0.25760241726749156,
+        "cos_in": 0.8939110040664673,
+        "cos_out": 0.758101224899292
+      },
+      "4": {
+        "loops": 4,
+        "mse_in": 0.004807358141988516,
+        "mse_out": 0.005371593404561281,
+        "relative_mse_reduction": -0.11736909252602001,
+        "cos_in": 0.8939110040664673,
+        "cos_out": 0.6209815740585327
+      }
+    },
+    "selected_bias": "bias_on"
+  },
+  "15": {
+    "layer": 15,
+    "n_samples": 101,
+    "train_samples": 80,
+    "val_samples": 21,
+    "dim": 2048,
+    "noise": 0.5,
+    "std": 0.13347822427749634,
+    "best_loops": 1,
+    "best_relative_mse_reduction": 0.2942139118738001,
+    "loops": {
+      "1": {
+        "loops": 1,
+        "mse_in": 0.004474070854485035,
+        "mse_out": 0.0031577369663864374,
+        "relative_mse_reduction": 0.2942139118738001,
+        "cos_in": 0.8941180109977722,
+        "cos_out": 0.8798215985298157
+      },
+      "2": {
+        "loops": 2,
+        "mse_in": 0.004474070854485035,
+        "mse_out": 0.004288821015506983,
+        "relative_mse_reduction": 0.0414052090373912,
+        "cos_in": 0.8941180109977722,
+        "cos_out": 0.808837354183197
+      },
+      "4": {
+        "loops": 4,
+        "mse_in": 0.004474070854485035,
+        "mse_out": 0.006519931368529797,
+        "relative_mse_reduction": -0.45727047706316215,
+        "cos_in": 0.8941180109977722,
+        "cos_out": 0.6907612681388855
+      }
+    },
+    "selected_bias": "bias_on"
+  },
+  "19": {
+    "layer": 19,
+    "n_samples": 101,
+    "train_samples": 80,
+    "val_samples": 21,
+    "dim": 2048,
+    "noise": 0.5,
+    "std": 0.17297396063804626,
+    "best_loops": 1,
+    "best_relative_mse_reduction": 0.15433162799994715,
+    "loops": {
+      "1": {
+        "loops": 1,
+        "mse_in": 0.004090828821063042,
+        "mse_out": 0.003459484549239278,
+        "relative_mse_reduction": 0.15433162799994715,
+        "cos_in": 0.893926739692688,
+        "cos_out": 0.8900696635246277
+      },
+      "2": {
+        "loops": 2,
+        "mse_in": 0.004090828821063042,
+        "mse_out": 0.00501225283369422,
+        "relative_mse_reduction": -0.225241400443575,
+        "cos_in": 0.893926739692688,
+        "cos_out": 0.8538640141487122
+      },
+      "4": {
+        "loops": 4,
+        "mse_in": 0.004090828821063042,
+        "mse_out": 0.007992463186383247,
+        "relative_mse_reduction": -0.9537515589093577,
+        "cos_in": 0.893926739692688,
+        "cos_out": 0.76111900806427
+      }
+    },
+    "selected_bias": "bias_off"
+  },
+  "23": {
+    "layer": 23,
+    "n_samples": 101,
+    "train_samples": 80,
+    "val_samples": 21,
+    "dim": 2048,
+    "noise": 0.5,
+    "std": 0.2821846008300781,
+    "best_loops": 1,
+    "best_relative_mse_reduction": 0.2547260174265913,
+    "loops": {
+      "1": {
+        "loops": 1,
+        "mse_in": 0.01985841989517212,
+        "mse_out": 0.014799963682889938,
+        "relative_mse_reduction": 0.2547260174265913,
+        "cos_in": 0.8940256237983704,
+        "cos_out": 0.882853627204895
+      },
+      "2": {
+        "loops": 2,
+        "mse_in": 0.01985841989517212,
+        "mse_out": 0.019060887396335602,
+        "relative_mse_reduction": 0.04016092433569751,
+        "cos_in": 0.8940256237983704,
+        "cos_out": 0.830040693283081
+      },
+      "4": {
+        "loops": 4,
+        "mse_in": 0.01985841989517212,
+        "mse_out": 0.027768520638346672,
+        "relative_mse_reduction": -0.3983247803667207,
+        "cos_in": 0.8940256237983704,
+        "cos_out": 0.7351484894752502
+      }
+    },
+    "selected_bias": "bias_on"
+  },
+  "27": {
+    "layer": 27,
+    "n_samples": 101,
+    "train_samples": 80,
+    "val_samples": 21,
+    "dim": 2048,
+    "noise": 0.5,
+    "std": 0.49754801392555237,
+    "best_loops": 1,
+    "best_relative_mse_reduction": 0.2992182260631914,
+    "loops": {
+      "1": {
+        "loops": 1,
+        "mse_in": 0.06263633072376251,
+        "mse_out": 0.04389439895749092,
+        "relative_mse_reduction": 0.2992182260631914,
+        "cos_in": 0.893721342086792,
+        "cos_out": 0.9035142064094543
+      },
+      "2": {
+        "loops": 2,
+        "mse_in": 0.06263633072376251,
+        "mse_out": 0.0537172369658947,
+        "relative_mse_reduction": 0.14239489533961724,
+        "cos_in": 0.893721342086792,
+        "cos_out": 0.878118634223938
+      },
+      "4": {
+        "loops": 4,
+        "mse_in": 0.06263633072376251,
+        "mse_out": 0.0820675641298294,
+        "relative_mse_reduction": -0.31022304757540997,
+        "cos_in": 0.893721342086792,
+        "cos_out": 0.8032464385032654
+      }
+    },
+    "selected_bias": "bias_on"
+  },
+  "28": {
+    "layer": 28,
+    "n_samples": 101,
+    "train_samples": 80,
+    "val_samples": 21,
+    "dim": 2048,
+    "noise": 0.5,
+    "std": 0.47314009070396423,
+    "best_loops": 1,
+    "best_relative_mse_reduction": 0.177176793180301,
+    "loops": {
+      "1": {
+        "loops": 1,
+        "mse_in": 0.5572598576545715,
+        "mse_out": 0.4585263431072235,
+        "relative_mse_reduction": 0.177176793180301,
+        "cos_in": 0.8933612108230591,
+        "cos_out": 0.9000622034072876
+      },
+      "2": {
+        "loops": 2,
+        "mse_in": 0.5572598576545715,
+        "mse_out": 0.6099684834480286,
+        "relative_mse_reduction": -0.09458536277007323,
+        "cos_in": 0.8933612108230591,
+        "cos_out": 0.8876643180847168
+      },
+      "4": {
+        "loops": 4,
+        "mse_in": 0.5572598576545715,
+        "mse_out": 1.009028434753418,
+        "relative_mse_reduction": -0.8106964298492214,
+        "cos_in": 0.8933612108230591,
+        "cos_out": 0.8292018175125122
+      }
+    },
+    "selected_bias": "bias_off"
+  }
+}
